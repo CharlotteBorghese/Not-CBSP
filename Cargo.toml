@@ -1,5 +1,5 @@
 [package]
-name = "Not-CBSP"
+name = "not_cbsp"
 version = "0.1.0"
 edition = "2024"
 

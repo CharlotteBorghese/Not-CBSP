@@ -1,10 +1,8 @@
-use anyhow::Result;
-
 pub mod bsp {
-    use std::fmt::{Debug, Formatter, Write};
+    use std::fmt::{Debug, Formatter};
     use std::rc::Rc;
     use anyhow::anyhow;
-    use std::io; use std::fs::{File}; use std::os::unix::prelude::FileExt;
+    use std::os::unix::prelude::FileExt;
 
     #[derive(Copy, Clone)]
     pub enum LumpIndices{
@@ -52,28 +50,6 @@ pub mod bsp {
         file_data_ptr: Option<&'a [u8]>,
         file_data: Option<Vec<u8>>,
         file_ptr: Option<Rc<std::fs::File>>,
-        should_cache_all_data: bool,
-        parse_all_on_build: bool,
-
-        header: Header,
-        dir_entries: [DirEntry; 17],
-        entities: String,
-        textures: Vec<Texture>,
-        planes: Vec<Plane>,
-        nodes: Vec<Node>,
-        leafs: Vec<Leaf>,
-        leaffaces: Vec<Leafface>,
-        leafbrushes: Vec<Leafbrush>,
-        models: Vec<Model>,
-        brushes: Vec<Brush>,
-        brushsides: Vec<Brushside>,
-        vertexes: Vec<Vertex>,
-        meshverts: Vec<Meshvert>,
-        effects: Vec<Effect>,
-        faces: Vec<Face>,
-        lightmaps: Vec<Lightmap>,
-        lightvols: Vec<Lightvol>,
-        visdata: Visdata,
     }
 
     pub struct BspBuilder<'a>{
@@ -85,14 +61,6 @@ pub mod bsp {
             self.bsp.file_data.is_none()
                 && self.bsp.file_data_ptr.is_none()
                 && self.bsp.file_ptr.is_none()
-        }
-        pub fn cache_data(mut self) -> Self {
-            self.bsp.should_cache_all_data = true;
-            self
-        }
-        pub fn parse_all_on_creation(mut self) -> Self {
-            self.bsp.parse_all_on_build = true;
-            self
         }
         pub fn read_file(mut self, file_name: &std::path::Path) -> anyhow::Result<Self> {
             if !self.no_other_data_selected(){
@@ -135,6 +103,13 @@ pub mod bsp {
             }
         }
 
+        fn checked_get<T: Clone>(item: Option<&T>) -> anyhow::Result<T>{
+            if let Some(item) = item {
+                return Ok(item.clone())
+            }
+            Err(anyhow!("Arggg 3:< | No such item!"))
+        }
+
         fn read_data_source(&self, offset: usize, req_bytes: usize) -> anyhow::Result<Vec<u8>>{
             if let Some(fd) = &self.file_data{
                 let res = fd.get(offset..offset + req_bytes);
@@ -171,22 +146,12 @@ pub mod bsp {
             let (magic_string, int_bytes) = dat.
                 split_at(4);
 
-            let binding = "IBSP".to_ascii_uppercase();
-            let magic_str = binding.as_bytes();
-            if std::ptr::eq(magic_string.as_ptr(),
-                            magic_str.as_ptr()){
+            if magic_string != b"IBSP"{
                 return Err(anyhow!("ARgggg m8t-y, there's no IBSP magic string!"));
             }
 
             let version = i32::from_le_bytes(
                 int_bytes.try_into()?);
-
-            if self.should_cache_all_data{
-                self.header.version = version;
-                self.header.magic_string.clone_from_slice(
-                    magic_str
-                );
-            }
 
             Ok(version)
         }
@@ -197,42 +162,27 @@ pub mod bsp {
 
             let raw_bytes = self.read_data_source(offset,
                                                   std::mem::size_of::<DirEntry>())?;
-            let (dir_offset, dir_len) = raw_bytes
-                .split_at(4);
-
-            let dir_offset = i32::from_le_bytes(
-                dir_offset.try_into()?);
-
-            let dir_len = i32::from_le_bytes(
-                dir_len.try_into()?);
+            let int_arrs = Self::get_ints(raw_bytes.as_slice(),
+                                            0, 2)?;
 
             Ok(DirEntry{
-                offset: dir_offset,
-                length: dir_len,
+                offset: Self::checked_get(int_arrs.get(0))?,
+                length: Self::checked_get(int_arrs.get(1))?,
             })
 
         }
 
         fn get_num_entries(&self, lump: LumpIndices) -> anyhow::Result<usize> {
             let dir_entry = self.get_dir_entry(lump)?;
+            if LOOKUP_SIZES[lump as usize] <= 0{
+                return Ok(0);
+            }
             Ok(dir_entry.length as usize / LOOKUP_SIZES[lump as usize])
         }
 
         fn get_data_offset(&self, lump: LumpIndices, index: usize) -> anyhow::Result<usize>{
             let dir_entry = self.get_dir_entry(lump)?;
             Ok(dir_entry.offset as usize + (index * LOOKUP_SIZES[lump as usize]))
-        }
-
-        fn get_int(dat: &[u8], offset: usize) -> anyhow::Result<i32> {
-            let (_, dat_split) = dat.split_at(offset);
-            let (int_bytes, _) = dat_split.split_at(4);
-            Ok(i32::from_le_bytes(int_bytes.try_into()?))
-        }
-
-        fn get_float(dat: &[u8], offset: usize) -> anyhow::Result<f32> {
-            let (_, dat_split) = dat.split_at(offset);
-            let (int_bytes, _) = dat_split.split_at(4);
-            Ok(f32::from_le_bytes(int_bytes.try_into()?))
         }
 
         fn get_ints(dat: &[u8], offset: usize, count: usize) -> anyhow::Result<Vec<i32>> {
@@ -265,15 +215,15 @@ pub mod bsp {
             LOOKUP_SIZES[LumpIndices::Textures as usize])?;
 
             let (tex_name, ints) = data.split_at(64);
-            let (flags, contents) = ints.split_at(4);
 
+            let int_list = Self::get_ints(ints, 0, 2)?;
 
             let mut name: [u8; 64] = [0u8; 64];
             name.clone_from_slice(tex_name);
             Ok(Texture{
                 name,
-                flags: i32::from_le_bytes(flags.try_into()?),
-                contents: i32::from_le_bytes(contents.try_into()?),
+                flags: Self::checked_get(int_list.get(0))?,
+                contents: Self::checked_get(int_list.get(1))?,
             })
         }
 
@@ -294,9 +244,7 @@ pub mod bsp {
 
             Ok(Plane{
                 normal: normals,
-                dist: float_list.get(3)
-                    .expect("Unable to find last float!")
-                    .clone()
+                dist: Self::checked_get(float_list.get(3))?
             })
         }
 
@@ -326,8 +274,7 @@ pub mod bsp {
 
 
             Ok(Node{
-                plane: int_list.get(0)
-                    .expect("Unable to index integers").clone(),
+                plane: Self::checked_get(int_list.get(0))?,
                 children,
                 mins,
                 maxs
@@ -347,18 +294,18 @@ pub mod bsp {
                                           0, 12)?;
 
             Ok(Leaf{
-                cluster: int_list.get(0).unwrap().clone(),
-                area: int_list.get(1).unwrap().clone(),
-                mins: [int_list.get(2).unwrap().clone(),
-                    int_list.get(3).unwrap().clone(),
-                    int_list.get(4).unwrap().clone()],
-                maxs: [int_list.get(5).unwrap().clone(),
-                    int_list.get(6).unwrap().clone(),
-                    int_list.get(7).unwrap().clone()],
-                leafface: int_list.get(8).unwrap().clone(),
-                n_leaffaces: int_list.get(9).unwrap().clone(),
-                leafbrush: int_list.get(10).unwrap().clone(),
-                n_leafbrushes: int_list.get(11).unwrap().clone()
+                cluster: Self::checked_get(int_list.get(0))?,
+                area: Self::checked_get(int_list.get(1))?,
+                mins: [Self::checked_get(int_list.get(2))?,
+                    Self::checked_get(int_list.get(3))?,
+                    Self::checked_get(int_list.get(4))?],
+                maxs: [Self::checked_get(int_list.get(5))?,
+                    Self::checked_get(int_list.get(6))?,
+                    Self::checked_get(int_list.get(7))?],
+                leafface: Self::checked_get(int_list.get(8))?,
+                n_leaffaces: Self::checked_get(int_list.get(9))?,
+                leafbrush: Self::checked_get(int_list.get(10))?,
+                n_leafbrushes: Self::checked_get(int_list.get(11))?
             })
         }
 
@@ -375,7 +322,7 @@ pub mod bsp {
                                           0, 1)?;
 
             Ok(Leafface{
-                face: int_list.get(0).unwrap().clone(),
+                face: Self::checked_get(int_list.get(0))?,
             })
         }
 
@@ -392,7 +339,7 @@ pub mod bsp {
                                           0, 1)?;
 
             Ok(Leafbrush{
-                brush: int_list.get(0).unwrap().clone(),
+                brush: Self::checked_get(int_list.get(0))?,
             })
         }
 
@@ -411,16 +358,16 @@ pub mod bsp {
                                           24, 4)?;
 
             Ok(Model{
-                mins: [float_list.get(0).unwrap().clone(),
-                    float_list.get(1).unwrap().clone(),
-                    float_list.get(2).unwrap().clone()],
-                maxs: [float_list.get(3).unwrap().clone(),
-                    float_list.get(4).unwrap().clone(),
-                    float_list.get(5).unwrap().clone()],
-                face: int_list.get(0).unwrap().clone(),
-                n_faces: int_list.get(1).unwrap().clone(),
-                brush: int_list.get(2).unwrap().clone(),
-                n_brushes: int_list.get(3).unwrap().clone(),
+                mins: [Self::checked_get(float_list.get(0))?,
+                    Self::checked_get(float_list.get(1))?,
+                    Self::checked_get(float_list.get(2))?],
+                maxs: [Self::checked_get(float_list.get(3))?,
+                    Self::checked_get(float_list.get(4))?,
+                    Self::checked_get(float_list.get(5))?],
+                face: Self::checked_get(int_list.get(0))?,
+                n_faces: Self::checked_get(int_list.get(1))?,
+                brush: Self::checked_get(int_list.get(2))?,
+                n_brushes: Self::checked_get(int_list.get(3))?,
             })
 
         }
@@ -438,9 +385,9 @@ pub mod bsp {
                                           0, 3)?;
 
             Ok(Brush{
-                brushside: int_list.get(0).unwrap().clone(),
-                n_brushsides: int_list.get(1).unwrap().clone(),
-                texture: int_list.get(2).unwrap().clone(),
+                brushside: Self::checked_get(int_list.get(0))?,
+                n_brushsides: Self::checked_get(int_list.get(1))?,
+                texture: Self::checked_get(int_list.get(2))?,
             })
         }
 
@@ -457,8 +404,8 @@ pub mod bsp {
                                           0, 2)?;
 
             Ok(Brushside{
-                plane: int_list.get(0).unwrap().clone(),
-                texture: int_list.get(1).unwrap().clone(),
+                plane: Self::checked_get(int_list.get(0))?,
+                texture: Self::checked_get(int_list.get(1))?,
             })
         }
 
@@ -474,20 +421,20 @@ pub mod bsp {
             let float_list = Self::get_floats(data.as_slice(),
                                           0, 10)?;
             Ok(Vertex{
-                position: [float_list.get(0).unwrap().clone(),
-                    float_list.get(1).unwrap().clone(),
-                    float_list.get(2).unwrap().clone()],
-                texcoord: [[float_list.get(3).unwrap().clone(),
-                    float_list.get(4).unwrap().clone()],
-                    [float_list.get(5).unwrap().clone(),
-                        float_list.get(6).unwrap().clone()]],
-                normal: [float_list.get(7).unwrap().clone(),
-                    float_list.get(8).unwrap().clone(),
-                    float_list.get(9).unwrap().clone()],
-                color: [data.get(40).unwrap().clone(),
-                    data.get(41).unwrap().clone(),
-                    data.get(42).unwrap().clone(),
-                    data.get(43).unwrap().clone()]
+                position: [Self::checked_get(float_list.get(0))?,
+                    Self::checked_get(float_list.get(1))?,
+                    Self::checked_get(float_list.get(2))?],
+                texcoord: [[Self::checked_get(float_list.get(3))?,
+                    Self::checked_get(float_list.get(4))?],
+                    [Self::checked_get(float_list.get(5))?,
+                        Self::checked_get(float_list.get(6))?]],
+                normal: [Self::checked_get(float_list.get(7))?,
+                    Self::checked_get(float_list.get(8))?,
+                    Self::checked_get(float_list.get(9))?],
+                color: [Self::checked_get(data.get(40))?,
+                    Self::checked_get(data.get(41))?,
+                    Self::checked_get(data.get(42))?,
+                    Self::checked_get(data.get(43))?]
             })
         }
 
@@ -504,7 +451,7 @@ pub mod bsp {
                                           0, 1)?;
 
             Ok(Meshvert{
-                offset: int_list.get(0).unwrap().clone(),
+                offset: Self::checked_get(int_list.get(0))?,
             })
         }
 
@@ -526,8 +473,8 @@ pub mod bsp {
 
             Ok(Effect{
                 name: name_bytes,
-                brush: int_list.get(0).unwrap().clone(),
-                unknown: int_list.get(1).unwrap().clone()
+                brush: Self::checked_get(int_list.get(0))?,
+                unknown: Self::checked_get(int_list.get(1))?
             })
         }
 
@@ -550,32 +497,32 @@ pub mod bsp {
                                                     96, 2)?;
 
             Ok(Face{
-                texture: int_list.get(0).unwrap().clone(),
-                effect: int_list.get(1).unwrap().clone(),
-                face_type: int_list.get(2).unwrap().clone(),
-                vertex: int_list.get(3).unwrap().clone(),
-                n_vertexes: int_list.get(4).unwrap().clone(),
-                meshvert: int_list.get(5).unwrap().clone(),
-                n_meshverts: int_list.get(6).unwrap().clone(),
-                lm_index: int_list.get(7).unwrap().clone(),
-                lm_start: [int_list.get(8).unwrap().clone(),
-                    int_list.get(9).unwrap().clone()],
-                lm_size: [int_list.get(10).unwrap().clone(),
-                    int_list.get(11).unwrap().clone()],
-                lm_origin: [float_list.get(0).unwrap().clone(),
-                    float_list.get(1).unwrap().clone(),
-                    float_list.get(2).unwrap().clone()],
-                lm_vecs: [[float_list.get(3).unwrap().clone(),
-                    float_list.get(4).unwrap().clone(),
-                    float_list.get(5).unwrap().clone()],
-                    [float_list.get(6).unwrap().clone(),
-                        float_list.get(7).unwrap().clone(),
-                        float_list.get(8).unwrap().clone()]],
-                normal: [float_list.get(9).unwrap().clone(),
-                    float_list.get(10).unwrap().clone(),
-                    float_list.get(11).unwrap().clone()],
-                size: [int_list_two.get(0).unwrap().clone(),
-                    int_list_two.get(1).unwrap().clone()]
+                texture: Self::checked_get(int_list.get(0))?,
+                effect: Self::checked_get(int_list.get(1))?,
+                face_type: Self::checked_get(int_list.get(2))?,
+                vertex: Self::checked_get(int_list.get(3))?,
+                n_vertexes: Self::checked_get(int_list.get(4))?,
+                meshvert: Self::checked_get(int_list.get(5))?,
+                n_meshverts: Self::checked_get(int_list.get(6))?,
+                lm_index: Self::checked_get(int_list.get(7))?,
+                lm_start: [Self::checked_get(int_list.get(8))?,
+                    Self::checked_get(int_list.get(9))?],
+                lm_size: [Self::checked_get(int_list.get(10))?,
+                    Self::checked_get(int_list.get(11))?],
+                lm_origin: [Self::checked_get(float_list.get(0))?,
+                    Self::checked_get(float_list.get(1))?,
+                    Self::checked_get(float_list.get(2))?],
+                lm_vecs: [[Self::checked_get(float_list.get(3))?,
+                    Self::checked_get(float_list.get(4))?,
+                    Self::checked_get(float_list.get(5))?],
+                    [Self::checked_get(float_list.get(6))?,
+                        Self::checked_get(float_list.get(7))?,
+                        Self::checked_get(float_list.get(8))?]],
+                normal: [Self::checked_get(float_list.get(9))?,
+                    Self::checked_get(float_list.get(10))?,
+                    Self::checked_get(float_list.get(11))?],
+                size: [Self::checked_get(int_list_two.get(0))?,
+                    Self::checked_get(int_list_two.get(1))?]
             })
         }
 
@@ -588,7 +535,7 @@ pub mod bsp {
             let data = self.read_data_source(data_offset,
                                              LOOKUP_SIZES[LumpIndices::Lightmaps as usize])?;
 
-            let mut map: [[[u8; 3]; 128]; 128] = [[[0u8; 3]; 128]; 128];
+            let map: [[[u8; 3]; 128]; 128] = [[[0u8; 3]; 128]; 128];
             unsafe {
                 std::ptr::copy(data.as_ptr(), map.as_ptr() as _, 128 * 128 * 3);
             }
@@ -608,35 +555,42 @@ pub mod bsp {
                                              LOOKUP_SIZES[LumpIndices::Lightvols as usize])?;
 
             Ok(Lightvol{
-                ambient: [data.get(0).unwrap().clone(),
-                    data.get(1).unwrap().clone(),
-                    data.get(2).unwrap().clone()],
-                directional: [data.get(3).unwrap().clone(),
-                    data.get(4).unwrap().clone(),
-                    data.get(5).unwrap().clone()],
-                dir: [data.get(6).unwrap().clone(),
-                data.get(7).unwrap().clone()]
+                ambient: [Self::checked_get(data.get(0))?,
+                    Self::checked_get(data.get(1))?,
+                    Self::checked_get(data.get(2))?],
+                directional: [Self::checked_get(data.get(3))?,
+                    Self::checked_get(data.get(4))?,
+                    Self::checked_get(data.get(5))?],
+                dir: [Self::checked_get(data.get(6))?,
+                Self::checked_get(data.get(7))?]
             })
         }
 
         pub fn get_raw_visdata(&self) -> anyhow::Result<Visdata> {
+            if self.get_num_entries(LumpIndices::Visdata)? <= 0{
+                return Err(anyhow!("No Visdata found"))
+            }
+
             let data_offset = self.get_data_offset(LumpIndices::Visdata, 0)?;
             let data = self.read_data_source(data_offset,
-                                             LOOKUP_SIZES[LumpIndices::Visdata as usize])?;
+                                             8)?;
 
             let int_list = Self::get_ints(data.as_slice(),
                                                 0, 2)?;
 
-            let byte_len: usize = (int_list.get(0).unwrap().clone()
-                * int_list.get(1).unwrap().clone()) as usize;
+            let byte_len: usize = (Self::checked_get(int_list.get(0))?
+                * Self::checked_get(int_list.get(1))?) as usize;
+
+            let vis_data = self.read_data_source(data_offset+8,
+                                             8+byte_len)?;
 
             let mut vis_dat: Vec<u8> = Vec::new();
-            vis_dat.copy_from_slice(data.get(8..(8+byte_len))
+            vis_dat.copy_from_slice(vis_data.get(8..(8+byte_len))
                 .unwrap());
 
             Ok(Visdata{
-                n_vecs: int_list.get(0).unwrap().clone(),
-                sz_vecs: int_list.get(1).unwrap().clone(),
+                n_vecs: Self::checked_get(int_list.get(0))?,
+                sz_vecs: Self::checked_get(int_list.get(1))?,
                 vecs: vis_dat
             })
         }
